@@ -9,6 +9,8 @@ const { mojangPublicKeyPem } = require('./constants')
 const debug = require('debug')('minecraft-protocol')
 const NodeRSA = require('node-rsa')
 const nbt = require('prismarine-nbt')
+const sessionKeys = require('../sessionKeys')
+const nodeFetch = require('node-fetch')
 
 /**
  * @param {import('../index').Client} client
@@ -85,7 +87,9 @@ module.exports = function (client, server, options) {
       }
     }
 
-    if (needToVerify) {
+    if (needToVerify && mcData.supportFeature('loginConnectionOptions')) {
+      startKeyExchange()
+    } else if (needToVerify) {
       serverId = crypto.randomBytes(4).toString('hex')
       client.verifyToken = crypto.randomBytes(4)
       const publicKeyStrArr = server.serverKey.exportKey('pkcs8-public-pem').split('\n')
@@ -104,6 +108,67 @@ module.exports = function (client, server, options) {
     } else {
       loginClient()
     }
+  }
+
+  // 26.4+: X25519 key exchange (see ../sessionKeys.js). Encryption starts when the client
+  // answers apply_options with options_applied.
+  function startKeyExchange () {
+    const ownKey = sessionKeys.generateKeyPair()
+    const salt = crypto.randomBytes(8).readBigInt64BE()
+    const keyServerId = 'server'
+    client.once('encryption_begin', (packet) => {
+      let keys
+      try {
+        keys = sessionKeys.createSessionKeys({
+          side: sessionKeys.SIDE_A,
+          ownKey,
+          ownName: keyServerId,
+          peerKeyDer: packet.publicKey,
+          peerName: client.username,
+          protocolVersion: client.protocolVersion,
+          salt,
+          authenticationRequested: true
+        })
+      } catch (err) {
+        debug(err)
+        client.end('DidNotEncryptVerifyTokenProperly')
+        return
+      }
+      if (!crypto.timingSafeEqual(keys.integrityDigest, Buffer.from(packet.signature))) {
+        client.end('DidNotEncryptVerifyTokenProperly')
+        return
+      }
+      const isException = !!server.onlineModeExceptions[client.username.toLowerCase()]
+      const needToVerify = (onlineMode && !isException) || (!onlineMode && isException)
+      const applyEncryption = () => {
+        client.once('options_applied', () => {
+          client.setEncryption(null, { outbound: keys.outbound, inbound: keys.inbound })
+          loginClient()
+        })
+        client.write('apply_options', { options: sessionKeys.OPTION_ENCRYPTION })
+      }
+      if (!needToVerify) return applyEncryption()
+      hasJoinedWithServerId(client.username, keys.authDigest).then((profile) => {
+        client.uuid = profile.id.replace(/(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})/, '$1-$2-$3-$4-$5')
+        client.username = profile.name
+        client.profile = profile
+        applyEncryption()
+      }, () => client.end('Failed to verify username!'))
+    })
+    client.write('encryption_begin', {
+      salt,
+      serverId: keyServerId,
+      publicKey: ownKey.publicKeyDer,
+      shouldAuthenticate: true
+    })
+  }
+
+  async function hasJoinedWithServerId (username, joinServerId) {
+    const host = options.sessionServer || 'https://sessionserver.mojang.com'
+    const resp = await nodeFetch(`${host}/session/minecraft/hasJoined?username=${encodeURIComponent(username)}&serverId=${encodeURIComponent(joinServerId)}`, { agent: options.agent })
+    const body = JSON.parse(await resp.text())
+    if (body.id === undefined) throw new Error('Failed to verify username!')
+    return body
   }
 
   function onEncryptionKeyResponse (packet) {
@@ -176,16 +241,19 @@ module.exports = function (client, server, options) {
       client.uuid = uuid.nameToMcOfflineUUID(client.username)
     }
     options.beforeLogin?.(client)
+    // 26.4+: compression switches on after login_acknowledged (success carries the options flags)
+    const deferOptions = client.supportFeature('loginConnectionOptions')
     if (client.protocolVersion >= 27) { // 14w28a (27) added whole-protocol compression (http://wiki.vg/Protocol_History#14w28a), earlier versions per-packet compressed TODO: refactor into minecraft-data
       client.write('compress', { threshold: 256 }) // Default threshold is 256
-      client.compressionThreshold = 256
+      if (!deferOptions) client.compressionThreshold = 256
     }
     // TODO: find out what properties are on 'success' packet
     client.write('success', {
       uuid: client.uuid,
       username: client.username,
       properties: [],
-      sessionId: crypto.randomUUID() // added to packet_success in 26.2 (protocol 776); ignored by protodef on older versions' schemas
+      sessionId: crypto.randomUUID(), // added to packet_success in 26.2 (protocol 776); ignored by protodef on older versions' schemas
+      options: deferOptions ? sessionKeys.OPTION_COMPRESSION : undefined // 26.4
     })
     if (client.supportFeature('hasConfigurationState')) {
       client.once('login_acknowledged', onClientLoginAck)
@@ -223,6 +291,7 @@ module.exports = function (client, server, options) {
   }
 
   function onClientLoginAck () {
+    if (client.supportFeature('loginConnectionOptions')) client.compressionThreshold = 256
     client.state = states.CONFIGURATION
     if (client.supportFeature('segmentedRegistryCodecData')) {
       for (const key in options.registryCodec) {

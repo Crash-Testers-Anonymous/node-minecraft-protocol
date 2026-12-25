@@ -209,13 +209,14 @@ class Client extends EventEmitter {
     }
   }
 
-  setEncryption (sharedSecret) {
+  // keys (26.4+): { outbound: { key, iv }, inbound: { key, iv } }; before 26.4 the shared secret is used both ways
+  setEncryption (sharedSecret, keys) {
     if (this.cipher != null) { this.emit('error', new Error('Set encryption twice!')) }
-    this.cipher = createCipher(sharedSecret)
+    this.cipher = keys ? createCipher(keys.outbound.key, keys.outbound.iv) : createCipher(sharedSecret)
     this.cipher.on('error', (err) => this.emit('error', err))
     this.framer.unpipe(this.socket)
     this.framer.pipe(this.cipher).pipe(this.socket)
-    this.decipher = createDecipher(sharedSecret)
+    this.decipher = keys ? createDecipher(keys.inbound.key, keys.inbound.iv) : createDecipher(sharedSecret)
     this.decipher.on('error', (err) => this.emit('error', err))
     this.socket.unpipe(this.splitter)
     this.socket.pipe(this.decipher).pipe(this.splitter)

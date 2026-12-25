@@ -20,7 +20,7 @@ async function pingWhenReady (options, attempts = 20) {
     try {
       return await mc.ping(options)
     } catch (err) {
-      if (attempt === attempts || !/closed before the server sent a status response/.test(err.message)) throw err
+      if (attempt === attempts || !/closed before the server sent a status response|ECONNRESET/.test(err.message)) throw err
       await new Promise(resolve => setTimeout(resolve, 50))
     }
   }
