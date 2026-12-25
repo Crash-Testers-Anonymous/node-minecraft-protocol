@@ -56,6 +56,10 @@ const nbtValue = {
 }
 
 function getFixedPacketPayload (version, packetName) {
+  if (packetName === 'sync_entity_position' && version['>=']('26.4')) {
+    // 26.4: headYaw after pitch; a stepped path ends with startImmediately
+    return { entityId: 7, positionType: 'stepped', steps: [{ x: 1.5, y: 64, z: -3.25, tickOffset: 2 }], startImmediately: true, yaw: 90, pitch: 10, headYaw: 45, onGround: true }
+  }
   if (packetName === 'sync_entity_position' && version['>=']('26.3')) {
     // 26.3: the position is a PositionPath (linear | stepped) behind an anonymous switch
     return { entityId: 7, positionType: 'linear', x: 1.5, y: 64, z: -3.25, yaw: 90, pitch: 10, onGround: true }
@@ -427,6 +431,7 @@ const values = {
   },
   lpVec3: { x: 0, y: 0, z: 0 },
   entityDelta: { onGround: true, steps: [{ dX: 1, dY: -2, dZ: 3, ticks: 0 }] },
+  entityDeltaV2: { onGround: true, startImmediately: true, steps: [{ dX: 1, dY: -2, dZ: 3, ticks: 0 }, { dX: -4, dY: 5, dZ: -6, ticks: 2 }] },
   ExplosionParticleEntry: {
     data: { // ExplosionParticleInfo
       particle: {

@@ -38,6 +38,10 @@ module.exports = function (client, options) {
 
     if (mcData.supportFeature('hasConfigurationState')) {
       client.write('login_acknowledged', {})
+      // 26.4+: options flagged in success switch on right after login_acknowledged
+      if (mcData.supportFeature('loginConnectionOptions') && (packet.options & 2) && client.pendingCompressionThreshold != null) {
+        client.compressionThreshold = client.pendingCompressionThreshold
+      }
       enterConfigState(onReady)
       // Server can tell client to re-enter config state
       client.on('start_configuration', () => enterConfigState())

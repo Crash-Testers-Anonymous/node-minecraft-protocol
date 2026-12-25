@@ -3,13 +3,17 @@
 const crypto = require('crypto')
 const debug = require('debug')('minecraft-protocol')
 const yggdrasil = require('yggdrasil')
+const yggdrasilUtils = require('yggdrasil/src/utils')
 const { concat } = require('../transforms/binaryStream')
+const sessionKeys = require('../sessionKeys')
 
 module.exports = function (client, options) {
   const yggdrasilServer = yggdrasil.server({ agent: options.agent, host: options.sessionServer || 'https://sessionserver.mojang.com' })
   client.once('encryption_begin', onEncryptionKeyRequest)
 
   function onEncryptionKeyRequest (packet) {
+    const mcData = require('minecraft-data')(client.version)
+    if (mcData.supportFeature('loginConnectionOptions')) return onKeyExchange(packet)
     crypto.randomBytes(16, gotSharedSecret)
 
     function gotSharedSecret (err, sharedSecret) {
@@ -72,6 +76,56 @@ module.exports = function (client, options) {
         }
         client.setEncryption(sharedSecret)
       }
+    }
+  }
+
+  // 26.4+: X25519 key exchange. The server switches encryption on with apply_options once the
+  // session server has confirmed the join; options_applied is the last plaintext packet.
+  function onKeyExchange (packet) {
+    let keys, response
+    try {
+      const ownKey = sessionKeys.generateKeyPair()
+      keys = sessionKeys.createSessionKeys({
+        side: sessionKeys.SIDE_B,
+        ownKey,
+        ownName: client.username,
+        peerKeyDer: packet.publicKey,
+        peerName: packet.serverId,
+        protocolVersion: options.protocolVersion,
+        salt: packet.salt,
+        authenticationRequested: packet.shouldAuthenticate
+      })
+      client.once('apply_options', (applyPacket) => {
+        client.write('options_applied', {})
+        if (applyPacket.options & sessionKeys.OPTION_ENCRYPTION) client.setEncryption(null, keys)
+        if ((applyPacket.options & sessionKeys.OPTION_COMPRESSION) && client.pendingCompressionThreshold != null) {
+          client.compressionThreshold = client.pendingCompressionThreshold
+        }
+      })
+      response = { publicKey: ownKey.publicKeyDer, signature: keys.integrityDigest }
+    } catch (err) {
+      debug(err)
+      client.emit('error', err)
+      client.end('encryptionSecretError')
+      return
+    }
+
+    const sendKey = () => client.write('encryption_begin', response)
+    if (options.haveCredentials && packet.shouldAuthenticate) {
+      // the session server receives the keys' authentication digest as the serverId
+      yggdrasilUtils.call(options.sessionServer || 'https://sessionserver.mojang.com', 'session/minecraft/join', {
+        accessToken: options.accessToken,
+        selectedProfile: client.session.selectedProfile.id,
+        serverId: keys.authDigest
+      }, options.agent).then(sendKey, (err) => {
+        client.emit('error', err)
+        client.end('encryptionLoginError')
+      })
+    } else {
+      if (packet.shouldAuthenticate) {
+        debug('This server appears to be an online server and you are providing no password, the authentication will probably fail')
+      }
+      sendKey()
     }
   }
 }

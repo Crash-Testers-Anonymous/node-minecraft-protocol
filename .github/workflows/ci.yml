@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - master
+      - 'estate-*'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -59,9 +60,9 @@ jobs:
         distribution: 'adopt'
     - name: Install dependencies
       run: npm install
-    # Until the 26.3 data is published: the pc_26_3 data with the 26.3 fixes (PrismarineJS/minecraft-data#1301 + the
-    # stacked fix PR). The published protodef 1.19 handles the 26.3 encodings, so the debug build override is gone.
-    - run: cd node_modules && cd minecraft-data && mv minecraft-data minecraft-data-old && git clone -b port-26.3 https://github.com/suisarbre/minecraft-data --depth 1 && node bin/generate_data.js
+    # Until the 26.4 data is published: the estate-26.4 data of our minecraft-data fork (26.3 and 26.4 data, with the
+    # 26.3 and 26.4 fixes). The published protodef 1.19 handles the encodings, so there is no debug build override.
+    - run: cd node_modules && cd minecraft-data && mv minecraft-data minecraft-data-old && git clone -b estate-26.4 https://github.com/Crash-Testers-Anonymous/minecraft-data --depth 1 && node bin/generate_data.js
 
 
     - name: Run tests
